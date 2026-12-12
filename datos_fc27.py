@@ -1,0 +1,42 @@
+POSICIONES_LISTA = [
+    "Portero (POR / GK)",
+    "Defensa Central (DFC / CB)",
+    "Laterales (LD / LI / RB / LB)",
+    "Mediocentro Defensivo (MCD / CDM)",
+    "Mediocentro (MC / CM)",
+    "Mediocentro Ofensivo (MCO / CAM)",
+    "Extremos / Volantes (ED / EI / MD / MI)",
+    "Delanteros (DC / SD / ST / CF)"
+]
+
+PLAYSTYLES_LISTA = [
+    "Finesse Shot (Tiro de Calidad)",
+    "Power Shot (Tiro Potente)",
+    "Trivela",
+    "Low Driven Shot (Tiro Raso)",
+    "Dead Ball (Balón Parado)",
+    "Chip Shot (Vaselina)",
+    "Incisive Pass (Pase Incisivo)",
+    "Pinged Pass (Pase con Empeine)",
+    "Tiki Taka",
+    "Long Ball Pass (Pase Largo)",
+    "Whipped Pass (Centro con Rosca)",
+    "Quick Step (Paso Rápido)",
+    "Rapid (Veloz)",
+    "Technical (Técnico)",
+    "First Touch (Primer Toque)",
+    "Trickster (Clase)",
+    "Press Proven (Anti-Presión)",
+    "Intercept (Interceptor)",
+    "Anticipate (Anticipación)",
+    "Jockey (Encimador)",
+    "Bruiser (Leñador / Físico)",
+    "Block (Bloqueo)",
+    "Slide Tackle (Entrada)",
+    "Aerial (Juego Aéreo)",
+    "Relentless (Implacable)",
+    "Far Reach (Estirada)",
+    "Footwork (Juego de Pies)",
+    "Rush Out (Salida Rápida)",
+    "Deflector (Despeje)"
+]

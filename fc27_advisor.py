@@ -97,11 +97,11 @@ if st.button("🚀 Buscar Mejoras en FUTBIN / FUT.GG", type="primary", use_conta
         st.warning("⚠️ Sube una captura de tu equipo o escribe tus jugadores.")
     else:
         with st.spinner("Revisando precios actuales, PlayStyles+ y meta de FC 27..."):
-            try:
+           try:
                 client = genai.Client(api_key=api_key)
                 
                 prompt = f"""
-                Eres un asesor experto de EA Sports FC 27 Ultimate Team (nivel competitivo FUT Champions).
+                Eres un asesor competitivo de EA Sports FC 27 Ultimate Team (nivel Rango 1-3 en FUT Champions).
                 Analiza la plantilla del usuario y sugiere las mejores compras reales según el mercado actual.
 
                 DATOS DEL USUARIO:
@@ -111,15 +111,15 @@ if st.button("🚀 Buscar Mejoras en FUTBIN / FUT.GG", type="primary", use_conta
                 - Notas de plantilla: {texto_plantilla if texto_plantilla else "Analizar imagen adjunta"}
                 - Prioridad: {prioridad if prioridad else "Mejorar los puntos más débiles frente al meta"}
 
-                REGLAS DE RESPUESTA (Optimizada para lectura en celular):
-                1. Usa Google Search para verificar precios actuales en FC 27 (FUTBIN / FUT.GG), cartas promo vigentes, TOTW, Heroes, Icons y Evoluciones activas.
+                REGLAS DE RESPUESTA (Optimizada para lectura rápida en pantalla de celular):
+                1. Toma como referencia valores de mercado, stats in-game y PlayStyles+ de FUTBIN y FUT.GG en FC 27.
                 2. Detecta los 2 o 3 puestos más débiles de la plantilla.
                 3. Para cada puesto, da 2 opciones claras dentro del presupuesto de {monedas:,} monedas:
                    - **Opción 1 (Mejor Calidad/Precio Meta)**
                    - **Opción 2 (Top Estelar dentro del presupuesto o Ganga de Química)**
-                4. En cada carta indica con viñetas cortas:
+                4. En cada carta indica con viñetas cortas y claras:
                    - **Carta exacta y Precio aprox.** en {plataforma}
-                   - **Stats clave y PlayStyles+:** (ej. Pace, Reacciones, Compostura, Intercept+, Finesse+, Incisive+, tipo de Aceleración, Pierna Mala/Skills)
+                   - **Stats clave y PlayStyles+:** (Pace, Reacciones, Compostura, Intercept+, Finesse+, Incisive+, tipo de Aceleración, Pierna Mala/Skills)
                    - **Química:** Cómo encaja con el equipo actual.
                 5. Cierra con un **Resumen de Compra** exacto (qué comprar, cuánto cuesta en total y cuántas monedas sobran).
                 """
@@ -128,18 +128,45 @@ if st.button("🚀 Buscar Mejoras en FUTBIN / FUT.GG", type="primary", use_conta
                 if imagen:
                     contenido.append(imagen)
 
-                response = client.models.generate_content(
-                    model="gemini-3.5-flash-lite",
-                    contents=contenido,
-                    config=types.GenerateContentConfig(
-                        tools=[{"google_search": {}}],
-                        temperature=0.3
-                    )
-                )
+                # Intentar primero con búsqueda web; si la cuota gratuita la bloquea (429), usar respaldo directo
+                intentos = [
+                    ("gemini-3.5-flash-lite", True),
+                    ("gemini-3.5-flash", True),
+                    ("gemini-3.5-flash-lite", False),
+                    ("gemini-3.5-flash", False),
+                ]
 
-                st.success("✅ ¡Listo! Aquí tienes tus fichajes recomendados:")
+                response = None
+                ultimo_error = None
+                uso_busqueda = False
+
+                for modelo_nombre, usar_search in intentos:
+                    try:
+                        config = types.GenerateContentConfig(
+                            tools=[{"google_search": {}}] if usar_search else None,
+                            temperature=0.3
+                        )
+                        response = client.models.generate_content(
+                            model=modelo_nombre,
+                            contents=contenido,
+                            config=config
+                        )
+                        uso_busqueda = usar_search
+                        break
+                    except Exception as err:
+                        ultimo_error = err
+                        if "429" in str(err) or "404" in str(err) or "RESOURCE_EXHAUSTED" in str(err):
+                            continue
+                        raise err
+
+                if response is None:
+                    raise ultimo_error
+
+                st.success("✅ ¡Análisis completado!")
+                if not uso_busqueda:
+                    st.caption("ℹ️ Ejecutado en modo estándar (cuota gratuita de búsqueda web agotada por hoy).")
                 st.markdown("---")
                 st.markdown(response.text)
 
             except Exception as e:
-                st.error(f"Error al analizar: {e}")
+                st.error(f"Ocurrió un error al analizar: {e}")

@@ -1,5 +1,4 @@
 import os
-import urllib.parse
 from datetime import datetime
 import streamlit as st
 from PIL import Image
@@ -188,21 +187,20 @@ if st.button("🚀 Analizar Equipo en FUTBIN / FUT.GG"):
         try:
             client = genai.Client(api_key=api_key)
             tavily = TavilyClient(api_key=tavily_key)
-            fecha_hoy = datetime.now().strftime("%d %B %Y")
-            mercado_tag = "PS5 Xbox console price" if "PS5" in plataforma else "PC price"
+            fecha_hoy = datetime.now().strftime("%B %Y")
 
-            # PASO 1: Detectar plantilla y puestos débiles
-            with st.spinner("1/3 Analizando tu plantilla y puestos a reforzar..."):
+            # PASO 1: Identificar la plantilla y generar consultas exactas para FUTBIN / FUT.GG
+            with st.spinner("1/2 Leyendo tu plantilla y detectando puestos débiles..."):
                 prompt_diagnostico = f"""
                 Eres un experto de EA Sports FC 27 Ultimate Team ({fecha_hoy}).
-                Analiza la plantilla del usuario (imagen y/o texto) y responde con este formato exacto:
-                1. Plantilla actual detectada y formación.
-                2. Los 2 o 3 puestos más débiles frente al meta actual.
-                3. Escribe exactamente 3 consultas específicas en inglés para buscar cartas meta vigentes en diciembre 2026 dentro de {monedas:,} monedas ({mercado_tag}), considerando: "{prioridad}".
-                Formato obligatorio (una por línea empezando con QUERY:):
-                QUERY: FC 27 best meta [posicion] under {monedas} coins {mercado_tag}
-                QUERY: FC 27 [posicion] meta players december 2026 futbin fut.gg
-                QUERY: FC 27 [posicion/liga] best value cards {mercado_tag}
+                Analiza la plantilla del usuario (imagen y/o texto) y responde ÚNICAMENTE con un formato estructurado:
+                1. Lista los jugadores actuales que ves en cada posición y la formación.
+                2. Identifica los 2 o 3 puestos más flojos frente al meta actual.
+                3. Escribe exactamente 3 búsquedas cortas en inglés para consultar precios y cartas vigentes de EA FC 27 en FUTBIN y FUT.GG dentro de un presupuesto de {monedas:,} monedas ({plataforma}), considerando la prioridad: "{prioridad}".
+                Formato de las 3 búsquedas (una por línea empezando con QUERY:):
+                QUERY: FC 27 best meta [posicion] under {monedas} coins futbin
+                QUERY: FC 27 best [posicion/liga] players fut.gg
+                QUERY: FC 27 meta [posicion] playstyles price futbin
                 Notas del usuario: {texto_plantilla}
                 """
                 cont_diag = [prompt_diagnostico]
@@ -211,120 +209,86 @@ if st.button("🚀 Analizar Equipo en FUTBIN / FUT.GG"):
 
                 diagnostico = llamar_gemini(client, cont_diag, temp=0.2)
 
-                queries = [
-                    linea.replace("QUERY:", "").strip()
-                    for linea in diagnostico.splitlines()
-                    if linea.strip().startswith("QUERY:") and linea.replace("QUERY:", "").strip()
-                ]
+                # Extraer las queries generadas
+                queries = []
+                for linea in diagnostico.splitlines():
+                    if linea.strip().startswith("QUERY:"):
+                        q = linea.replace("QUERY:", "").strip()
+                        if q:
+                            queries.append(q)
+
                 if not queries:
                     queries = [
-                        f"FC 27 best meta players under {monedas} coins {mercado_tag} futbin",
-                        f"FC 27 meta upgrades december 2026 fut.gg",
-                        f"FC 27 best value meta cards {mercado_tag} futbin"
+                        f"EA FC 27 best meta players under {monedas} coins futbin",
+                        f"EA FC 27 meta squad upgrades {fecha_hoy} fut.gg",
+                        f"EA FC 27 cheapest meta players {plataforma} futbin"
                     ]
 
-            # PASO 2: Búsqueda avanzada en FUTBIN y FUT.GG priorizando resultados recientes
-            with st.spinner("2/3 Buscando cartas y precios recientes en FUTBIN y FUT.GG..."):
+            # PASO 2: Buscar en vivo en FUTBIN y FUT.GG usando Tavily
+            with st.spinner("2/2 Consultando precios y cartas reales en FUTBIN y FUT.GG..."):
                 resultados_web = []
                 fuentes_unicas = {}
 
                 for q in queries[:3]:
                     res = tavily.search(
                         query=q,
-                        search_depth="advanced",
-                        days=7,
-                        max_results=5,
-                        include_domains=["futbin.com", "fut.gg", "fifauteam.com"]
+                        search_depth="basic",
+                        max_results=4,
+                        include_domains=["futbin.com", "fut.gg", "ea.com", "fifauteam.com"]
                     )
-                    # Si con filtro de 7 días hubo pocos resultados, ampliar a búsqueda sin límite de días
-                    if len(res.get("results", [])) < 2:
-                        res = tavily.search(
-                            query=q,
-                            search_depth="advanced",
-                            max_results=5,
-                            include_domains=["futbin.com", "fut.gg", "fifauteam.com"]
-                        )
-
                     for item in res.get("results", []):
                         titulo = item.get("title", "")
                         url = item.get("url", "")
-                        contenido_web = item.get("content", "")[:700]
+                        contenido_web = item.get("content", "")
                         resultados_web.append(f"- [{titulo}]({url}): {contenido_web}")
                         if url:
                             fuentes_unicas[url] = titulo or url
 
-                contexto_mercado = "\n".join(resultados_web) if resultados_web else "Sin resultados directos."
+                contexto_mercado = "\n".join(resultados_web) if resultados_web else "No se encontraron resultados directos."
 
-            # PASO 3: Recomendaciones finales + lista limpia de jugadores para links directos
-            with st.spinner("3/3 Calculando presupuesto, química y enlaces directos..."):
+                # PASO 3: Generar recomendaciones finales basadas en los datos reales encontrados
                 prompt_final = f"""
-                FECHA ACTUAL: {fecha_hoy}.
-                Eres un asesor competitivo de EA Sports FC 27 Ultimate Team (nivel FUT Champions).
+                FECHA ACTUAL: {datetime.now().strftime("%d de %B de %Y")}.
+                Eres un asesor competitivo de EA Sports FC 27 Ultimate Team (nivel Rango 1-3 en FUT Champions).
 
-                DIAGNÓSTICO DE PLANTILLA:
+                DIAGNÓSTICO DE LA PLANTILLA ACTUAL DEL USUARIO:
                 {diagnostico}
 
-                DATOS EXTRAÍDOS DE FUTBIN / FUT.GG:
+                DATOS REALES EN VIVO EXTRAÍDOS DE FUTBIN / FUT.GG HOY:
                 {contexto_mercado}
 
                 PARÁMETROS DEL USUARIO:
-                - Plataforma: {plataforma} (IMPORTANTE: usa SOLO precios de {plataforma}, no confundas consola con PC).
+                - Plataforma: {plataforma}
                 - Presupuesto disponible: {monedas:,} monedas
-                - ¿Sumar venta de titulares transferibles (-5% EA Tax)?: {"Sí" if vender_actuales else "No"}
-                - Notas: {texto_plantilla}
+                - ¿Considerar venta de titulares transferibles (-5% EA Tax)?: {"Sí" if vender_actuales else "No"}
+                - Notas adicionales: {texto_plantilla}
                 - Prioridad: {prioridad if prioridad else "Mejorar los puntos más débiles"}
 
-                INSTRUCCIONES:
-                1. Usa los datos de FUTBIN / FUT.GG extraídos arriba. Si el precio exacto de mercado hoy tiene variación, indícalo como rango estimado (ej. "~85k - 95k monedas").
-                2. PROHIBIDO mencionar cartas de juegos pasados (FC 25/FC 26) o promos futuras que aún no salen en {fecha_hoy}.
-                3. Para cada puesto débil (2 o 3 puestos), da 2 opciones claras dentro de {monedas:,} monedas:
-                   - **Opción 1 (Mejor Calidad/Precio Meta)**
+                INSTRUCCIONES ESTRICTAS:
+                1. Basa tus recomendaciones en los datos reales de EA FC 27 extraídos arriba y cartas confirmadas existentes a fecha de {datetime.now().strftime("%B %Y")}.
+                2. PROHIBIDO mencionar cartas de juegos anteriores (FC 25/FC 26) o eventos futuros que aún no salen en {datetime.now().strftime("%B %Y")} (nada de TOTS ni FUTTIES).
+                3. Para cada uno de los 2 o 3 puestos más débiles, recomienda 2 opciones concretas dentro de {monedas:,} monedas:
+                   - **Opción 1 (Mejor Calidad/Precio Meta en FC 27)**
                    - **Opción 2 (Alternativa de Química / Estelar en presupuesto)**
                 4. Para cada carta incluye:
-                   - **Nombre, Versión exacta y Rango de Precio aprox.** en {plataforma}
+                   - **Nombre, Versión exacta y Precio aprox.** en {plataforma}
                    - **Stats clave y PlayStyles+:** (Ritmo, Reacciones, Compostura, PlayStyles+ clave, Pierna Mala/Skills)
-                   - **Química:** Cómo encaja con su equipo.
-                5. Cierra con un **Resumen de Compra** exacto (qué comprar, gasto estimado y monedas sobrantes).
-                6. AL FINAL DEL TODO, agrega una sección oculta exacta con los nombres limpios de los jugadores recomendados (uno por línea empezando con PLAYER:) para generar botones de verificación en vivo:
-                PLAYER: Nombre Apellido
+                   - **Química:** Cómo encaja con los jugadores actuales de su plantilla.
+                5. Cierra con un **Resumen de Compra** exacto (qué comprar, cuánto cuesta en total y cuántas monedas sobran).
                 """
 
                 cont_final = [prompt_final]
                 if imagen:
                     cont_final.append(imagen)
 
-                respuesta_cruda = llamar_gemini(client, cont_final, temp=0.2)
+                respuesta_final = llamar_gemini(client, cont_final, temp=0.25)
 
-                # Separar el texto visible de la lista de jugadores para generar enlaces directos
-                lineas_visibles = []
-                jugadores_recomendados = []
-                for linea in respuesta_cruda.splitlines():
-                    if linea.strip().startswith("PLAYER:"):
-                        nombre = linea.replace("PLAYER:", "").strip()
-                        if nombre and nombre not in jugadores_recomendados:
-                            jugadores_recomendados.append(nombre)
-                    else:
-                        lineas_visibles.append(linea)
-
-                texto_mostrar = "\n".join(lineas_visibles).strip()
-
-            st.success("✅ ¡Análisis completado!")
-            st.caption("💡 Nota: Los precios en Ultimate Team fluctúan minuto a minuto; usa los enlaces directos abajo para ver el precio exacto al segundo.")
+            st.success("✅ ¡Análisis completado con datos en vivo de FUTBIN / FUT.GG!")
             st.markdown("---")
-            st.markdown(texto_mostrar)
-
-            # Botones / enlaces directos a FUTBIN y FUT.GG para verificar al instante en el celular
-            if jugadores_recomendados:
-                st.markdown("---")
-                st.subheader("🔎 Verificar Precio Exacto en Vivo (1 clic)")
-                for jug in jugadores_recomendados:
-                    q_encoded = urllib.parse.quote(jug)
-                    url_futbin = f"https://www.futbin.com/27/players?page=1&search={q_encoded}"
-                    url_futgg = f"https://www.fut.gg/players/?name={q_encoded}"
-                    st.markdown(f"**{jug}** → [Ver en FUTBIN]({url_futbin}) · [Ver en FUT.GG]({url_futgg})")
+            st.markdown(respuesta_final)
 
             if fuentes_unicas:
-                with st.expander("🔗 Fuentes web consultadas en el análisis"):
+                with st.expander("🔗 Fuentes reales consultadas en FUTBIN / FUT.GG"):
                     for u, t in fuentes_unicas.items():
                         st.markdown(f"- [{t}]({u})")
 

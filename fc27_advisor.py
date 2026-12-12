@@ -4,6 +4,7 @@ import streamlit as st
 from PIL import Image
 from google import genai
 from google.genai import types
+from tavily import TavilyClient
 
 # 1. Configuración de página móvil (iOS y Android)
 st.set_page_config(
@@ -91,18 +92,18 @@ st.markdown("""
 
 # --- ENCABEZADO ---
 st.title("⚽ FC 27 Squad Advisor")
-st.caption("Fichajes meta basados en FUT.GG y FUTBIN ajustados a tu presupuesto.")
+st.caption("Fichajes meta en tiempo real desde FUT.GG y FUTBIN ajustados a tus monedas.")
 
-# --- OBTENER API KEY ---
-api_key = ""
-if "GEMINI_API_KEY" in st.secrets:
-    api_key = st.secrets["GEMINI_API_KEY"]
-elif os.environ.get("GEMINI_API_KEY"):
-    api_key = os.environ.get("GEMINI_API_KEY")
+# --- OBTENER API KEYS ---
+api_key = st.secrets.get("GEMINI_API_KEY", os.environ.get("GEMINI_API_KEY", ""))
+tavily_key = st.secrets.get("TAVILY_API_KEY", os.environ.get("TAVILY_API_KEY", ""))
 
-if not api_key:
-    with st.expander("🔑 Configurar Gemini API Key", expanded=True):
-        api_key = st.text_input("Pega tu API Key aquí:", type="password")
+if not api_key or not tavily_key:
+    with st.expander("🔑 Configurar API Keys (Gemini + Tavily)", expanded=True):
+        if not api_key:
+            api_key = st.text_input("Gemini API Key (AIzaSy...):", type="password")
+        if not tavily_key:
+            tavily_key = st.text_input("Tavily API Key gratis (tvly-...):", type="password")
 
 # --- 1. PRESUPUESTO Y PLATAFORMA ---
 st.subheader("💰 1. Presupuesto y Mercado")
@@ -154,126 +155,142 @@ with st.expander("✍️ Detalles, intransferibles y qué quieres mejorar", expa
         placeholder="Ej: Un MCD rápido con Intercept+ o mejorar mi delantero"
     )
 
+def llamar_gemini(client, contenidos, temp=0.2):
+    """Llama a Gemini con respaldo automático entre modelos disponibles."""
+    modelos = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash-lite"]
+    ultimo_err = None
+    for mod in modelos:
+        try:
+            resp = client.models.generate_content(
+                model=mod,
+                contents=contenidos,
+                config=types.GenerateContentConfig(temperature=temp)
+            )
+            return resp.text
+        except Exception as e:
+            ultimo_err = e
+            if any(k in str(e) for k in ["404", "429", "NOT_FOUND", "RESOURCE_EXHAUSTED"]):
+                continue
+            raise e
+    raise ultimo_err
+
 # --- 3. BOTÓN DE ANÁLISIS ---
 st.write("")
 if st.button("🚀 Analizar Equipo en FUTBIN / FUT.GG"):
     if not api_key:
         st.error("⚠️ Falta configurar tu Gemini API Key.")
+    elif not tavily_key:
+        st.error("⚠️ Falta configurar tu Tavily API Key gratuita (tavily.com).")
     elif not imagen and not texto_plantilla.strip():
         st.warning("⚠️ Sube una captura de tu plantilla o escribe tus jugadores.")
     else:
-        with st.spinner("Consultando datos reales en FUTBIN / FUT.GG para EA FC 27..."):
-            try:
-                client = genai.Client(api_key=api_key)
-                fecha_hoy = datetime.now().strftime("%d de %B de %Y")
-                
-                prompt_con_busqueda = f"""
-                FECHA ACTUAL DEL MUNDO REAL: {fecha_hoy}.
-                Juego: EA Sports FC 27 Ultimate Team (lanzado en septiembre de 2026).
+        try:
+            client = genai.Client(api_key=api_key)
+            tavily = TavilyClient(api_key=tavily_key)
+            fecha_hoy = datetime.now().strftime("%B %Y")
 
-                Eres un asesor competitivo de EA Sports FC 27 Ultimate Team.
-                Analiza la plantilla del usuario y sugiere fichajes REALES que YA EXISTAN en el mercado hoy ({fecha_hoy}).
+            # PASO 1: Identificar la plantilla y generar consultas exactas para FUTBIN / FUT.GG
+            with st.spinner("1/2 Leyendo tu plantilla y detectando puestos débiles..."):
+                prompt_diagnostico = f"""
+                Eres un experto de EA Sports FC 27 Ultimate Team ({fecha_hoy}).
+                Analiza la plantilla del usuario (imagen y/o texto) y responde ÚNICAMENTE con un formato estructurado:
+                1. Lista los jugadores actuales que ves en cada posición y la formación.
+                2. Identifica los 2 o 3 puestos más flojos frente al meta actual.
+                3. Escribe exactamente 3 búsquedas cortas en inglés para consultar precios y cartas vigentes de EA FC 27 en FUTBIN y FUT.GG dentro de un presupuesto de {monedas:,} monedas ({plataforma}), considerando la prioridad: "{prioridad}".
+                Formato de las 3 búsquedas (una por línea empezando con QUERY:):
+                QUERY: FC 27 best meta [posicion] under {monedas} coins futbin
+                QUERY: FC 27 best [posicion/liga] players fut.gg
+                QUERY: FC 27 meta [posicion] playstyles price futbin
+                Notas del usuario: {texto_plantilla}
+                """
+                cont_diag = [prompt_diagnostico]
+                if imagen:
+                    cont_diag.append(imagen)
 
-                DATOS DEL USUARIO:
+                diagnostico = llamar_gemini(client, cont_diag, temp=0.2)
+
+                # Extraer las queries generadas
+                queries = []
+                for linea in diagnostico.splitlines():
+                    if linea.strip().startswith("QUERY:"):
+                        q = linea.replace("QUERY:", "").strip()
+                        if q:
+                            queries.append(q)
+
+                if not queries:
+                    queries = [
+                        f"EA FC 27 best meta players under {monedas} coins futbin",
+                        f"EA FC 27 meta squad upgrades {fecha_hoy} fut.gg",
+                        f"EA FC 27 cheapest meta players {plataforma} futbin"
+                    ]
+
+            # PASO 2: Buscar en vivo en FUTBIN y FUT.GG usando Tavily
+            with st.spinner("2/2 Consultando precios y cartas reales en FUTBIN y FUT.GG..."):
+                resultados_web = []
+                fuentes_unicas = {}
+
+                for q in queries[:3]:
+                    res = tavily.search(
+                        query=q,
+                        search_depth="basic",
+                        max_results=4,
+                        include_domains=["futbin.com", "fut.gg", "ea.com", "fifauteam.com"]
+                    )
+                    for item in res.get("results", []):
+                        titulo = item.get("title", "")
+                        url = item.get("url", "")
+                        contenido_web = item.get("content", "")
+                        resultados_web.append(f"- [{titulo}]({url}): {contenido_web}")
+                        if url:
+                            fuentes_unicas[url] = titulo or url
+
+                contexto_mercado = "\n".join(resultados_web) if resultados_web else "No se encontraron resultados directos."
+
+                # PASO 3: Generar recomendaciones finales basadas en los datos reales encontrados
+                prompt_final = f"""
+                FECHA ACTUAL: {datetime.now().strftime("%d de %B de %Y")}.
+                Eres un asesor competitivo de EA Sports FC 27 Ultimate Team (nivel Rango 1-3 en FUT Champions).
+
+                DIAGNÓSTICO DE LA PLANTILLA ACTUAL DEL USUARIO:
+                {diagnostico}
+
+                DATOS REALES EN VIVO EXTRAÍDOS DE FUTBIN / FUT.GG HOY:
+                {contexto_mercado}
+
+                PARÁMETROS DEL USUARIO:
                 - Plataforma: {plataforma}
                 - Presupuesto disponible: {monedas:,} monedas
-                - ¿Considerar venta de titulares transferibles (-5% impuesto EA)?: {"Sí" if vender_actuales else "No"}
-                - Notas de plantilla: {texto_plantilla if texto_plantilla else "Analizar imagen adjunta"}
-                - Prioridad: {prioridad if prioridad else "Mejorar los puntos más débiles frente al meta"}
+                - ¿Considerar venta de titulares transferibles (-5% EA Tax)?: {"Sí" if vender_actuales else "No"}
+                - Notas adicionales: {texto_plantilla}
+                - Prioridad: {prioridad if prioridad else "Mejorar los puntos más débiles"}
 
-                REGLAS ESTRICTAS DE VERIFICACIÓN (ANTI-ALUCINACIÓN):
-                1. USA GOOGLE SEARCH obligatoriamente buscando términos como:
-                   - "site:futbin.com/27/players" o "site:fut.gg/players"
-                   - "FC 27 promo players December 2026" / "FC 27 meta players {monedas} coins"
-                2. PROHIBIDO recomendar cartas de ediciones anteriores (FC 25 / FC 26) o eventos futuros que aún no salen en {fecha_hoy} (NO menciones TOTS, FUTTIES, Shapeshifters ni cartas de primavera/verano).
-                3. Solo recomienda cartas cuyo precio y existencia en EA FC 27 hayas confirmado en los resultados de búsqueda de hoy.
-                4. Detecta los 2 o 3 puestos más débiles de la plantilla y da 2 opciones reales por puesto dentro de {monedas:,} monedas:
+                INSTRUCCIONES ESTRICTAS:
+                1. Basa tus recomendaciones en los datos reales de EA FC 27 extraídos arriba y cartas confirmadas existentes a fecha de {datetime.now().strftime("%B %Y")}.
+                2. PROHIBIDO mencionar cartas de juegos anteriores (FC 25/FC 26) o eventos futuros que aún no salen en {datetime.now().strftime("%B %Y")} (nada de TOTS ni FUTTIES).
+                3. Para cada uno de los 2 o 3 puestos más débiles, recomienda 2 opciones concretas dentro de {monedas:,} monedas:
                    - **Opción 1 (Mejor Calidad/Precio Meta en FC 27)**
                    - **Opción 2 (Alternativa de Química / Estelar en presupuesto)**
-                5. Indica para cada carta: Nombre, Versión exacta, Precio verificado en {plataforma}, Stats clave, PlayStyles+ y Química.
-                6. Cierra con un **Resumen de Compra** exacto con el gasto total y monedas sobrantes.
+                4. Para cada carta incluye:
+                   - **Nombre, Versión exacta y Precio aprox.** en {plataforma}
+                   - **Stats clave y PlayStyles+:** (Ritmo, Reacciones, Compostura, PlayStyles+ clave, Pierna Mala/Skills)
+                   - **Química:** Cómo encaja con los jugadores actuales de su plantilla.
+                5. Cierra con un **Resumen de Compra** exacto (qué comprar, cuánto cuesta en total y cuántas monedas sobran).
                 """
 
-                prompt_sin_busqueda = f"""
-                FECHA ACTUAL DEL MUNDO REAL: {fecha_hoy}.
-                Juego: EA Sports FC 27 Ultimate Team.
-                AVISO IMPORTANTE: En este momento NO tienes acceso a internet ni a FUTBIN/FUT.GG en vivo.
+                cont_final = [prompt_final]
+                if imagen:
+                    cont_final.append(imagen)
 
-                DATOS DEL USUARIO:
-                - Plataforma: {plataforma}
-                - Presupuesto disponible: {monedas:,} monedas
-                - Notas de plantilla: {texto_plantilla if texto_plantilla else "Analizar imagen adjunta"}
-                - Prioridad: {prioridad if prioridad else "Mejorar puntos débiles"}
+                respuesta_final = llamar_gemini(client, cont_final, temp=0.25)
 
-                REGLAS ESTRICTAS (SIN INTERNET):
-                1. PROHIBIDO inventar precios exactos o mencionar cartas de eventos/promos especiales, ya que no puedes consultar FUTBIN/FUT.GG en vivo y podrías mezclar cartas de años pasados o promos que aún no salen.
-                2. Limítate ÚNICAMENTE a recomendar:
-                   - Cartas **Oro Únicas (Rare Gold)** meta de la temporada 2026/27 (traspasos actuales 2026/27) cuyos PlayStyles+ base y perfiles sean seguros.
-                   - **Heroes o Icons base** clásicos cuya existencia en el juego base es segura.
-                   - Qué **PlayStyles+ y perfil de jugador** debe buscar el usuario directamente en los filtros de FUT.GG / FUTBIN para cada posición débil de su equipo dentro de {monedas:,} monedas.
-                3. Aclara brevemente al inicio que se muestran perfiles meta base porque la búsqueda en vivo de FUTBIN/FUT.GG no estuvo disponible en esta consulta.
-                """
+            st.success("✅ ¡Análisis completado con datos en vivo de FUTBIN / FUT.GG!")
+            st.markdown("---")
+            st.markdown(respuesta_final)
 
-                # Priorizar modelos con soporte de Google Search en nivel gratuito
-                intentos = [
-                    ("gemini-2.5-flash-lite", True),
-                    ("gemini-2.0-flash", True),
-                    ("gemini-3.5-flash-lite", True),
-                    ("gemini-3.5-flash", True),
-                    ("gemini-3.5-flash-lite", False),
-                ]
+            if fuentes_unicas:
+                with st.expander("🔗 Fuentes reales consultadas en FUTBIN / FUT.GG"):
+                    for u, t in fuentes_unicas.items():
+                        st.markdown(f"- [{t}]({u})")
 
-                response = None
-                ultimo_error = None
-                uso_busqueda = False
-
-                for modelo_nombre, usar_search in intentos:
-                    try:
-                        contenido = [prompt_con_busqueda if usar_search else prompt_sin_busqueda]
-                        if imagen:
-                            contenido.append(imagen)
-
-                        config = types.GenerateContentConfig(
-                            tools=[{"google_search": {}}] if usar_search else None,
-                            temperature=0.2
-                        )
-                        response = client.models.generate_content(
-                            model=modelo_nombre,
-                            contents=contenido,
-                            config=config
-                        )
-                        uso_busqueda = usar_search
-                        break
-                    except Exception as err:
-                        ultimo_error = err
-                        err_str = str(err)
-                        if any(code in err_str for code in ["429", "404", "400", "RESOURCE_EXHAUSTED", "NOT_FOUND"]):
-                            continue
-                        raise err
-
-                if response is None:
-                    raise ultimo_error
-
-                if uso_busqueda:
-                    st.success("✅ ¡Análisis completado con datos en vivo de la web!")
-                else:
-                    st.warning("⚠️ Tu API Key gratuita bloqueó la búsqueda en vivo (Error 429). Mostrando recomendaciones de cartas base/meta sin promos para evitar datos falsos.")
-
-                st.markdown("---")
-                st.markdown(response.text)
-
-                # Mostrar enlaces reales consultados en FUTBIN / FUT.GG si hubo grounding
-                if uso_busqueda and response.candidates:
-                    meta = getattr(response.candidates[0], "grounding_metadata", None)
-                    chunks = getattr(meta, "grounding_chunks", None) if meta else None
-                    if chunks:
-                        with st.expander("🔗 Fuentes web consultadas (FUTBIN / FUT.GG / Web)"):
-                            urls_vistas = set()
-                            for c in chunks:
-                                web = getattr(c, "web", None)
-                                if web and web.uri and web.uri not in urls_vistas:
-                                    urls_vistas.add(web.uri)
-                                    st.markdown(f"- [{web.title or web.uri}]({web.uri})")
-
-            except Exception as e:
-                st.error(f"Ocurrió un error al analizar: {e}")
+        except Exception as e:
+            st.error(f"Ocurrió un error al analizar: {e}")

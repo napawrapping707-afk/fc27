@@ -129,7 +129,7 @@ if st.button("🚀 Buscar Mejoras en FUTBIN / FUT.GG", type="primary", use_conta
                     contenido.append(imagen)
 
                 response = client.models.generate_content(
-                    model="gemini-2.5-flash",
+                    model="gemini-3.5-flash-lite",
                     contents=contenido,
                     config=types.GenerateContentConfig(
                         tools=[{"google_search": {}}],

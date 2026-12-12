@@ -1,4 +1,5 @@
 import os
+import urllib.parse
 from datetime import datetime
 import streamlit as st
 from PIL import Image
@@ -48,10 +49,19 @@ st.markdown("""
         color: #F1F5F9 !important;
     }
     
+    /* Evita auto-zoom en iPhone y Android */
     input, textarea, select, [data-baseweb="input"] input, [data-baseweb="textarea"] textarea {
         font-size: 16px !important;
         color: #FFFFFF !important;
         background-color: rgba(15, 23, 42, 0.85) !important;
+    }
+
+    /* Estilo para etiquetas seleccionadas en multiselect (PlayStyles y Posiciones) */
+    span[data-baseweb="tag"] {
+        background-color: rgba(16, 185, 129, 0.25) !important;
+        border: 1px solid rgba(52, 211, 153, 0.5) !important;
+        color: #ECFDF5 !important;
+        border-radius: 8px !important;
     }
 
     [data-testid="stFileUploader"] {
@@ -144,15 +154,86 @@ if uploaded_file is not None:
     imagen = Image.open(uploaded_file)
     st.image(imagen, caption="Plantilla cargada", use_container_width=True)
 
-with st.expander("✍️ Detalles, intransferibles y qué quieres mejorar", expanded=True):
+# --- 3. POSICIONES Y PLAYSTYLES DESEADOS ---
+st.subheader("🎯 3. Posiciones y PlayStyles Buscados")
+
+POSICIONES_LISTA = [
+    "Portero (POR / GK)",
+    "Defensa Central (DFC / CB)",
+    "Laterales (LD / LI / RB / LB)",
+    "Mediocentro Defensivo (MCD / CDM)",
+    "Mediocentro (MC / CM)",
+    "Mediocentro Ofensivo (MCO / CAM)",
+    "Extremos / Volantes (ED / EI / MD / MI)",
+    "Delanteros (DC / SD / ST / CF)"
+]
+
+PLAYSTYLES_LISTA = [
+    # Tiro
+    "Finesse Shot (Tiro de Calidad)",
+    "Power Shot (Tiro Potente)",
+    "Trivela",
+    "Low Driven Shot (Tiro Raso)",
+    "Dead Ball (Balón Parado)",
+    "Chip Shot (Vaselina)",
+    # Pase
+    "Incisive Pass (Pase Incisivo)",
+    "Pinged Pass (Pase con Empeine)",
+    "Tiki Taka",
+    "Long Ball Pass (Pase Largo)",
+    "Whipped Pass (Centro con Rosca)",
+    # Regate y Ritmo
+    "Quick Step (Paso Rápido)",
+    "Rapid (Veloz)",
+    "Technical (Técnico)",
+    "First Touch (Primer Toque)",
+    "Trickster (Clase)",
+    "Press Proven (Anti-Presión)",
+    # Defensa y Físico
+    "Intercept (Interceptor)",
+    "Anticipate (Anticipación)",
+    "Jockey (Encimador)",
+    "Bruiser (Leñador / Físico)",
+    "Block (Bloqueo)",
+    "Slide Tackle (Entrada)",
+    "Aerial (Juego Aéreo)",
+    "Relentless (Implacable)",
+    # Portero
+    "Far Reach (Estirada)",
+    "Footwork (Juego de Pies)",
+    "Rush Out (Salida Rápida)",
+    "Deflector (Despeje)"
+]
+
+posiciones_elegidas = st.multiselect(
+    "📌 ¿Qué posiciones necesitas reforzar? (opcional, si lo dejas vacío detecta las más débiles)",
+    options=POSICIONES_LISTA,
+    placeholder="Selecciona una o varias posiciones..."
+)
+
+c_ps1, c_ps2 = st.columns(2)
+with c_ps1:
+    playstyles_plus = st.multiselect(
+        "🌟 PlayStyle+ (Dorado)",
+        options=PLAYSTYLES_LISTA,
+        placeholder="Ej. Intercept+, Finesse+..."
+    )
+with c_ps2:
+    playstyles_plata = st.multiselect(
+        "⚪ PlayStyles Plata (Base)",
+        options=PLAYSTYLES_LISTA,
+        placeholder="Ej. Relentless, Tiki Taka..."
+    )
+
+with st.expander("✍️ Notas extra (intransferibles, formación o liga)", expanded=False):
     texto_plantilla = st.text_area(
-        "Jugadores intransferibles / formación (opcional si subiste captura):",
+        "Jugadores intransferibles / formación:",
         placeholder="Ej: 4-2-1-3. Courtois y Saliba son intransferibles...",
-        height=85
+        height=75
     )
     prioridad = st.text_input(
-        "¿Qué posición o estilo buscas mejorar?",
-        placeholder="Ej: Un MCD rápido con Intercept+ o mejorar mi delantero"
+        "Otras preferencias (química, nacionalidad, 5★ pierna mala...):",
+        placeholder="Ej: Que dé química con LaLiga o Premier League"
     )
 
 def llamar_gemini(client, contenidos, temp=0.2):
@@ -174,34 +255,45 @@ def llamar_gemini(client, contenidos, temp=0.2):
             raise e
     raise ultimo_err
 
-# --- 3. BOTÓN DE ANÁLISIS ---
+# --- 4. BOTÓN DE ANÁLISIS ---
 st.write("")
 if st.button("🚀 Analizar Equipo en FUTBIN / FUT.GG"):
     if not api_key:
         st.error("⚠️ Falta configurar tu Gemini API Key.")
     elif not tavily_key:
         st.error("⚠️ Falta configurar tu Tavily API Key gratuita (tavily.com).")
-    elif not imagen and not texto_plantilla.strip():
-        st.warning("⚠️ Sube una captura de tu plantilla o escribe tus jugadores.")
+    elif not imagen and not texto_plantilla.strip() and not posiciones_elegidas:
+        st.warning("⚠️ Sube una captura de tu plantilla, escribe tus jugadores o selecciona al menos una posición a reforzar.")
     else:
         try:
             client = genai.Client(api_key=api_key)
             tavily = TavilyClient(api_key=tavily_key)
-            fecha_hoy = datetime.now().strftime("%B %Y")
+            fecha_hoy = datetime.now().strftime("%d %B %Y")
+            mercado_tag = "PS5 Xbox console price" if "PS5" in plataforma else "PC price"
 
-            # PASO 1: Identificar la plantilla y generar consultas exactas para FUTBIN / FUT.GG
-            with st.spinner("1/2 Leyendo tu plantilla y detectando puestos débiles..."):
+            pos_texto = ", ".join(posiciones_elegidas) if posiciones_elegidas else "Detectar automáticamente los 2 o 3 puestos más débiles de la plantilla"
+            ps_plus_texto = ", ".join(playstyles_plus) if playstyles_plus else "Los más meta según la posición"
+            ps_plata_texto = ", ".join(playstyles_plata) if playstyles_plata else "Cualquiera que complemente bien"
+
+            # PASO 1: Detectar plantilla y armar búsquedas específicas con Posiciones y PlayStyles
+            with st.spinner("1/3 Analizando tu plantilla, posiciones y PlayStyles..."):
                 prompt_diagnostico = f"""
                 Eres un experto de EA Sports FC 27 Ultimate Team ({fecha_hoy}).
-                Analiza la plantilla del usuario (imagen y/o texto) y responde ÚNICAMENTE con un formato estructurado:
-                1. Lista los jugadores actuales que ves en cada posición y la formación.
-                2. Identifica los 2 o 3 puestos más flojos frente al meta actual.
-                3. Escribe exactamente 3 búsquedas cortas en inglés para consultar precios y cartas vigentes de EA FC 27 en FUTBIN y FUT.GG dentro de un presupuesto de {monedas:,} monedas ({plataforma}), considerando la prioridad: "{prioridad}".
-                Formato de las 3 búsquedas (una por línea empezando con QUERY:):
-                QUERY: FC 27 best meta [posicion] under {monedas} coins futbin
-                QUERY: FC 27 best [posicion/liga] players fut.gg
-                QUERY: FC 27 meta [posicion] playstyles price futbin
-                Notas del usuario: {texto_plantilla}
+                Analiza la plantilla del usuario (imagen y/o texto) y sus filtros seleccionados:
+                - Posiciones solicitadas a reforzar: {pos_texto}
+                - PlayStyle+ (Dorado) deseado: {ps_plus_texto}
+                - PlayStyles Plata (Base) deseados: {ps_plata_texto}
+                - Presupuesto: {monedas:,} monedas ({mercado_tag})
+                - Notas: {texto_plantilla} | {prioridad}
+
+                Responde con este formato exacto:
+                1. Plantilla actual detectada y formación (si hay imagen o texto).
+                2. Puestos exactos a reforzar (respetando obligatoriamente las posiciones elegidas por el usuario si seleccionó alguna).
+                3. Escribe exactamente 3 consultas específicas en inglés para buscar cartas meta vigentes en diciembre 2026 dentro de {monedas:,} monedas ({mercado_tag}) que tengan esas posiciones y PlayStyles:
+                Formato obligatorio (una por línea empezando con QUERY:):
+                QUERY: FC 27 best [posicion en ingles] [playstyle clave en ingles] under {monedas} coins {mercado_tag} futbin
+                QUERY: FC 27 [posicion en ingles] meta players december 2026 fut.gg
+                QUERY: FC 27 best [posicion/liga] cards {mercado_tag} futbin
                 """
                 cont_diag = [prompt_diagnostico]
                 if imagen:
@@ -209,88 +301,113 @@ if st.button("🚀 Analizar Equipo en FUTBIN / FUT.GG"):
 
                 diagnostico = llamar_gemini(client, cont_diag, temp=0.2)
 
-                # Extraer las queries generadas
-                queries = []
-                for linea in diagnostico.splitlines():
-                    if linea.strip().startswith("QUERY:"):
-                        q = linea.replace("QUERY:", "").strip()
-                        if q:
-                            queries.append(q)
-
+                queries = [
+                    linea.replace("QUERY:", "").strip()
+                    for linea in diagnostico.splitlines()
+                    if linea.strip().startswith("QUERY:") and linea.replace("QUERY:", "").strip()
+                ]
                 if not queries:
                     queries = [
-                        f"EA FC 27 best meta players under {monedas} coins futbin",
-                        f"EA FC 27 meta squad upgrades {fecha_hoy} fut.gg",
-                        f"EA FC 27 cheapest meta players {plataforma} futbin"
+                        f"FC 27 best meta players {pos_texto} under {monedas} coins {mercado_tag} futbin",
+                        f"FC 27 meta upgrades december 2026 fut.gg",
+                        f"FC 27 best value meta cards {mercado_tag} futbin"
                     ]
 
-            # PASO 2: Buscar en vivo en FUTBIN y FUT.GG usando Tavily
-            with st.spinner("2/2 Consultando precios y cartas reales en FUTBIN y FUT.GG..."):
+            # PASO 2: Búsqueda avanzada en FUTBIN y FUT.GG
+            with st.spinner("2/3 Buscando cartas con esos PlayStyles y precios en FUTBIN / FUT.GG..."):
                 resultados_web = []
                 fuentes_unicas = {}
 
                 for q in queries[:3]:
                     res = tavily.search(
                         query=q,
-                        search_depth="basic",
-                        max_results=4,
-                        include_domains=["futbin.com", "fut.gg", "ea.com", "fifauteam.com"]
+                        search_depth="advanced",
+                        days=7,
+                        max_results=5,
+                        include_domains=["futbin.com", "fut.gg", "fifauteam.com"]
                     )
+                    if len(res.get("results", [])) < 2:
+                        res = tavily.search(
+                            query=q,
+                            search_depth="advanced",
+                            max_results=5,
+                            include_domains=["futbin.com", "fut.gg", "fifauteam.com"]
+                        )
+
                     for item in res.get("results", []):
                         titulo = item.get("title", "")
                         url = item.get("url", "")
-                        contenido_web = item.get("content", "")
+                        contenido_web = item.get("content", "")[:700]
                         resultados_web.append(f"- [{titulo}]({url}): {contenido_web}")
                         if url:
                             fuentes_unicas[url] = titulo or url
 
-                contexto_mercado = "\n".join(resultados_web) if resultados_web else "No se encontraron resultados directos."
+                contexto_mercado = "\n".join(resultados_web) if resultados_web else "Sin resultados directos."
 
-                # PASO 3: Generar recomendaciones finales basadas en los datos reales encontrados
+            # PASO 3: Recomendaciones finales
+            with st.spinner("3/3 Cruzando PlayStyles+, química y presupuesto..."):
                 prompt_final = f"""
-                FECHA ACTUAL: {datetime.now().strftime("%d de %B de %Y")}.
-                Eres un asesor competitivo de EA Sports FC 27 Ultimate Team (nivel Rango 1-3 en FUT Champions).
+                FECHA ACTUAL: {fecha_hoy}.
+                Eres un asesor competitivo de EA Sports FC 27 Ultimate Team (nivel FUT Champions).
 
-                DIAGNÓSTICO DE LA PLANTILLA ACTUAL DEL USUARIO:
+                DIAGNÓSTICO DE PLANTILLA:
                 {diagnostico}
 
-                DATOS REALES EN VIVO EXTRAÍDOS DE FUTBIN / FUT.GG HOY:
+                DATOS EXTRAÍDOS DE FUTBIN / FUT.GG:
                 {contexto_mercado}
 
                 PARÁMETROS DEL USUARIO:
-                - Plataforma: {plataforma}
+                - Plataforma: {plataforma} (usa SOLO precios de {plataforma}).
                 - Presupuesto disponible: {monedas:,} monedas
-                - ¿Considerar venta de titulares transferibles (-5% EA Tax)?: {"Sí" if vender_actuales else "No"}
-                - Notas adicionales: {texto_plantilla}
-                - Prioridad: {prioridad if prioridad else "Mejorar los puntos más débiles"}
+                - ¿Sumar venta de titulares transferibles (-5% EA Tax)?: {"Sí" if vender_actuales else "No"}
+                - Posiciones a reforzar: {pos_texto}
+                - PlayStyle+ (Dorado) exigido/preferido: {ps_plus_texto}
+                - PlayStyles Plata (Base) exigidos/preferidos: {ps_plata_texto}
+                - Notas: {texto_plantilla}
+                - Preferencias extra: {prioridad}
 
-                INSTRUCCIONES ESTRICTAS:
-                1. Basa tus recomendaciones en los datos reales de EA FC 27 extraídos arriba y cartas confirmadas existentes a fecha de {datetime.now().strftime("%B %Y")}.
-                2. PROHIBIDO mencionar cartas de juegos anteriores (FC 25/FC 26) o eventos futuros que aún no salen en {datetime.now().strftime("%B %Y")} (nada de TOTS ni FUTTIES).
-                3. Para cada uno de los 2 o 3 puestos más débiles, recomienda 2 opciones concretas dentro de {monedas:,} monedas:
-                   - **Opción 1 (Mejor Calidad/Precio Meta en FC 27)**
+                INSTRUCCIONES:
+                1. Prioriza cartas reales de EA FC 27 que coincidan con las posiciones ({pos_texto}) y que cuenten con los PlayStyle+ ({ps_plus_texto}) y PlayStyles Plata ({ps_plata_texto}) solicitados. Si una carta no tiene exactamente todos, indícalo con claridad y explica cuáles sí tiene.
+                2. PROHIBIDO mencionar cartas de juegos pasados (FC 25/FC 26) o promos futuras que aún no salen en {fecha_hoy}.
+                3. Para cada puesto seleccionado (o detectado), da 2 opciones claras dentro de {monedas:,} monedas:
+                   - **Opción 1 (Mejor Calidad/Precio con los PlayStyles buscados)**
                    - **Opción 2 (Alternativa de Química / Estelar en presupuesto)**
                 4. Para cada carta incluye:
-                   - **Nombre, Versión exacta y Precio aprox.** en {plataforma}
-                   - **Stats clave y PlayStyles+:** (Ritmo, Reacciones, Compostura, PlayStyles+ clave, Pierna Mala/Skills)
-                   - **Química:** Cómo encaja con los jugadores actuales de su plantilla.
-                5. Cierra con un **Resumen de Compra** exacto (qué comprar, cuánto cuesta en total y cuántas monedas sobran).
+                   - **Nombre, Versión exacta y Rango de Precio aprox.** en {plataforma}
+                   - **PlayStyles+ (Dorado) y PlayStyles Plata destacados**
+                   - **Stats clave:** (Ritmo, Reacciones, Compostura, Pierna Mala/Skills, Aceleración)
+                   - **Química:** Cómo encaja con su equipo actual.
+                5. Cierra con un **Resumen de Compra** exacto (qué comprar, gasto estimado y monedas sobrantes).
+                6. AL FINAL DEL TODO, agrega una sección oculta exacta con los nombres limpios de los jugadores recomendados (uno por línea empezando con PLAYER:) para generar botones de verificación en vivo:
+                PLAYER: Nombre Apellido
                 """
 
                 cont_final = [prompt_final]
                 if imagen:
                     cont_final.append(imagen)
 
-                respuesta_final = llamar_gemini(client, cont_final, temp=0.25)
+                respuesta_cruda = llamar_gemini(client, cont_final, temp=0.2)
 
-            st.success("✅ ¡Análisis completado con datos en vivo de FUTBIN / FUT.GG!")
+                lineas_visibles = []
+                jugadores_recomendados = []
+                for linea in respuesta_cruda.splitlines():
+                    if linea.strip().startswith("PLAYER:"):
+                        nombre = linea.replace("PLAYER:", "").strip()
+                        if nombre and nombre not in jugadores_recomendados:
+                            jugadores_recomendados.append(nombre)
+                    else:
+                        lineas_visibles.append(linea)
+
+                texto_mostrar = "\n".join(lineas_visibles).strip()
+
+            st.success("✅ ¡Análisis completado!")
+            st.caption("💡 Nota: Los precios en Ultimate Team fluctúan minuto a minuto; usa los enlaces directos abajo para ver el precio exacto al segundo.")
             st.markdown("---")
-            st.markdown(respuesta_final)
+            st.markdown(texto_mostrar)
 
-            if fuentes_unicas:
-                with st.expander("🔗 Fuentes reales consultadas en FUTBIN / FUT.GG"):
-                    for u, t in fuentes_unicas.items():
-                        st.markdown(f"- [{t}]({u})")
-
-        except Exception as e:
-            st.error(f"Ocurrió un error al analizar: {e}")
+            if jugadores_recomendados:
+                st.markdown("---")
+                st.subheader("🔎 Verificar Precio Exacto en Vivo (1 clic)")
+                for jug in jugadores_recomendados:
+                    q_encoded = urllib.parse.quote(jug)
+                    url_futbin = f"
